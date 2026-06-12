@@ -358,6 +358,84 @@ void ParameterRegistry::initialize(Config& config) {
             BACKFLUSH_FLUSH_TIME_MAX,
             "Time in seconds the selenoid valve stays open during one backflush cycle"
         );
+
+        // Shot counter parameters
+        addNumericConfigParam<int>(
+            "shots_total",
+            "Shots Total",
+            kInteger,
+            sMaintenanceSection,
+            404,
+            nullptr,
+            0, 999999,
+            "Total number of brews since start date"
+        );
+
+        addNumericConfigParam<int>(
+            "shots_since_bf",
+            "Shots Since Backflush",
+            kInteger,
+            sMaintenanceSection,
+            405,
+            nullptr,
+            0, 999999,
+            "Brews since last backflush (resets automatically)"
+        );
+
+        addNumericConfigParam<int>(
+            "backflush_count",
+            "Backflush Count",
+            kInteger,
+            sMaintenanceSection,
+            406,
+            nullptr,
+            0, 999999,
+            "Total number of backflushes performed"
+        );
+
+        addNumericConfigParam<int>(
+            "bf_reminder_threshold",
+            "BF Reminder Threshold",
+            kInteger,
+            sMaintenanceSection,
+            407,
+            nullptr,
+            5, 200,
+            "Shots after which backflush reminder appears"
+        );
+
+        addNumericConfigParam<int>(
+            "start_date_year",
+            "Start Date Year",
+            kInteger,
+            sMaintenanceSection,
+            408,
+            nullptr,
+            0, 2100,
+            "Year of first shot (0 = unset)"
+        );
+
+        addNumericConfigParam<int>(
+            "start_date_month",
+            "Start Date Month",
+            kInteger,
+            sMaintenanceSection,
+            409,
+            nullptr,
+            0, 12,
+            "Month of first shot (0 = unset)"
+        );
+
+        addNumericConfigParam<int>(
+            "start_date_day",
+            "Start Date Day",
+            kInteger,
+            sMaintenanceSection,
+            410,
+            nullptr,
+            0, 31,
+            "Day of first shot (0 = unset)"
+        );
     }
 
     if (config.get<bool>("hardware.sensors.scale.enabled")) {

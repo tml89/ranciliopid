@@ -64,6 +64,15 @@ inline const char* getSectionName(const int sectionId) {
     }
 }
 
+// Shot counter globals (defined in main.cpp)
+extern unsigned int shotsTotal;
+extern unsigned int shotsSinceBF;
+extern unsigned int backflushCount;
+extern uint8_t bfThreshold;
+extern uint16_t startYear;
+extern uint8_t startMonth;
+extern uint8_t startDay;
+
 class ParameterRegistry {
     private:
         ParameterRegistry() :

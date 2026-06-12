@@ -32,6 +32,7 @@
 #include "hardware/Relay.h"
 #include "hardware/StandardLED.h"
 #include <FastLED.h>
+#include <Preferences.h>
 #include "hardware/Switch.h"
 #include "hardware/pinmapping.h"
 #include "hardware/tempsensors/TempSensorDallas.h"
@@ -149,6 +150,17 @@ LED* steamLed = nullptr;
 CRGB leds[NUM_LEDS];
 CRGB CupLeds[NUM_LEDS_CUP];
 
+// Shot counters (NVS-persistent)
+Preferences shotPrefs;
+unsigned int shotsTotal = 0;
+unsigned int shotsSinceBF = 0;
+unsigned int backflushCount = 0;
+uint8_t bfThreshold = 30;
+uint16_t startYear = 0;
+uint8_t startMonth = 0;
+uint8_t startDay = 0;
+unsigned long backflushStartTime = 0;
+
 GPIOPin* heaterRelayPin = nullptr;
 GPIOPin* pumpRelayPin = nullptr;
 GPIOPin* valveRelayPin = nullptr;
@@ -177,6 +189,7 @@ void setCupLight(CRGB color);
 void handleStandardLED();
 void handleWS2812();
 void loopLED();
+void updateShotCounters();
 void checkWaterTank();
 void printMachineState();
 char const* machinestateEnumToString(MachineState machineState);
@@ -938,6 +951,22 @@ void setup() {
         ParameterRegistry::getInstance().syncGlobalVariables();
     }
 
+    // Initialize shot counters from NVS
+    if (!shotPrefs.begin("shotcounters", false)) {
+        LOG(WARNING, "Failed to open NVS shotcounters - counters will be lost on reboot");
+    } else {
+        shotsTotal = shotPrefs.getUInt("total", 0);
+        shotsSinceBF = shotPrefs.getUInt("sinceBF", 0);
+        backflushCount = shotPrefs.getUInt("bfCount", 0);
+        bfThreshold = shotPrefs.getUChar("bfThresh", 30);
+        startYear = shotPrefs.getUShort("startY", 0);
+        startMonth = shotPrefs.getUChar("startM", 0);
+        startDay = shotPrefs.getUChar("startD", 0);
+        shotPrefs.end();
+        LOGF(INFO, "Shot counters loaded: total=%u, sinceBF=%u, bfCount=%u, threshold=%u",
+             shotsTotal, shotsSinceBF, backflushCount, bfThreshold);
+    }
+
     Wire.begin();
 
     if (config.get<bool>("hardware.oled.enabled")) {
@@ -1111,6 +1140,9 @@ void setup() {
                 mqttVars["pidUseBD"] = "pid.bd.enabled";
                 mqttVars["brewPidDelay"] = "brew.pid_delay";
                 mqttSensors["currBrewTime"] = [] { return currBrewTime / 1000; };
+                mqttSensors["shotsTotal"] = [] { return (double)shotsTotal; };
+                mqttSensors["shotsSinceBF"] = [] { return (double)shotsSinceBF; };
+                mqttSensors["backflushCount"] = [] { return (double)backflushCount; };
                 mqttVars["targetBrewTime"] = "brew.by_time.target_time";
                 mqttVars["preinfusion"] = "brew.pre_infusion.time";
                 mqttVars["preinfusionPause"] = "brew.pre_infusion.pause";
@@ -1250,6 +1282,9 @@ void loop() {
 
     // Update PID settings & machine state
     loopPid();
+
+    // Update shot counters based on state transitions
+    updateShotCounters();
 
     // Update LED output based on machine state
     loopLED();
@@ -1549,46 +1584,180 @@ void handleStandardLED() {
     }
 }
 
+void updateShotCounters() {
+    static MachineState lastCounterState = kInit;
+
+    // Track backflush start time
+    if (machineState == kBackflush && lastCounterState != kBackflush) {
+        backflushStartTime = millis();
+    }
+
+    // Detect state transitions
+    if (lastCounterState != machineState) {
+
+        // Brew ended
+        if (lastCounterState == kBrew) {
+            unsigned long brewDuration = currBrewTime;
+            if (brewDuration > 5000) {  // 5s minimum to filter flushes
+                shotsTotal++;
+                shotsSinceBF++;
+                shotPrefs.begin("shotcounters", false);
+                shotPrefs.putUInt("total", shotsTotal);
+                shotPrefs.putUInt("sinceBF", shotsSinceBF);
+                shotPrefs.end();
+                LOGF(INFO, "Shot counted: total=%u, sinceBF=%u", shotsTotal, shotsSinceBF);
+            }
+        }
+
+        // Backflush ended
+        if (lastCounterState == kBackflush) {
+            if (millis() - backflushStartTime > 30000) {  // 30s minimum
+                shotsSinceBF = 0;
+                backflushCount++;
+                shotPrefs.begin("shotcounters", false);
+                shotPrefs.putUInt("sinceBF", 0);
+                shotPrefs.putUInt("bfCount", backflushCount);
+                shotPrefs.end();
+                LOGF(INFO, "Backflush counted: sinceBF reset, total BF=%u", backflushCount);
+            }
+        }
+    }
+
+    lastCounterState = machineState;
+}
+
 void handleWS2812() {
-    if (pidON == 0) {
+    // Power LED Logic
+    CRGB powerLed;
+    if (machineState == kSteam) {
+        powerLed = CRGB::OrangeRed;
+        if (temperature < steamSetpoint - 2) {
+            uint8_t breath = beatsin8(30, 50, 255);
+            powerLed.nscale8(breath);
+        }
+    } else if (machineState == kBackflush) {
+        powerLed = CRGB::Teal;
+    } else if (machineState == kSensorError || machineState == kEmergencyStop) {
+        powerLed = CRGB::Red;
+    } else {
+        // Normal mode — check if maintenance reminder is due
+        if (shotsSinceBF > bfThreshold) {
+            // Subtle pulse between green and yellow
+            uint8_t pulse = beatsin8(20, 180, 255);
+            powerLed = CRGB(
+                255,
+                (uint8_t)((unsigned)255 * pulse / 255),
+                (uint8_t)((unsigned)0 * pulse / 255)
+            );
+        } else {
+            powerLed = CRGB::Green;
+        }
+    }
+
+    // Status LED Logic
+    CRGB statusLed;
+    if (machineState == kBackflush) {
+        statusLed = CRGB::Black;
+    } else if (machineState == kSensorError || machineState == kEmergencyStop) {
+        statusLed = CRGB::Red;
+    } else if (machineState == kBrew) {
+        double value = (double)currBrewTime / 1000.0 / TARGET_BREW_TIME;
+        if (value > 1.0) value = 1.0;
+        statusLed.setHue((uint8_t)(85 - (90 * value)));
+    } else {
+        bool ready = ((machineState == kPidNormal || machineState == kBrew) && (fabs(temperature - setpoint) < 1.0)) ||
+                     (machineState == kSteam && temperature > steamSetpoint - 2);
+        statusLed = ready ? CRGB::Black : CRGB::White;
+    }
+
+    // --- CupLight Animation (Traveling Fill) ---
+    static float cupFillLevel = 0.0f;
+    static bool cupAnimActive = false;
+    static bool cupAnimForward = true;
+    static bool wasPidOn = false;
+    static bool firstCupRun = true;
+    const float fillSpeed = 4.0f;
+    static unsigned long lastAnimTick = 0;
+
+    unsigned long now = millis();
+
+    if (firstCupRun) {
+        wasPidOn = pidON;
+        cupFillLevel = pidON ? (float)NUM_LEDS_CUP : 0.0f;
+        firstCupRun = false;
+    }
+
+    // Detect pidON transition
+    if (pidON && !wasPidOn) {
+        cupAnimActive = true;
+        cupAnimForward = true;
+        cupFillLevel = 0.0f;
+        lastAnimTick = 0;
+    } else if (!pidON && wasPidOn) {
+        cupAnimActive = true;
+        cupAnimForward = false;
+        cupFillLevel = (float)NUM_LEDS_CUP;
+        lastAnimTick = 0;
+    }
+    wasPidOn = pidON;
+
+    // Advance fill level by delta time
+    if (cupAnimActive) {
+        if (lastAnimTick == 0) lastAnimTick = now;
+        float dt = (float)(now - lastAnimTick) / 1000.0f;
+        lastAnimTick = now;
+
+        if (cupAnimForward) {
+            cupFillLevel += fillSpeed * dt;
+            if (cupFillLevel >= NUM_LEDS_CUP) {
+                cupFillLevel = (float)NUM_LEDS_CUP;
+                cupAnimActive = false;
+            }
+        } else {
+            cupFillLevel -= fillSpeed * dt;
+            if (cupFillLevel <= 0.0f) {
+                cupFillLevel = 0.0f;
+                cupAnimActive = false;
+            }
+        }
+    }
+
+    // Render CupLeds
+    if (!pidON && !cupAnimActive) {
         FastLED.clear();
         FastLED.show();
         return;
     }
 
-    // Power LED Logic
-    if (machineState == kSteam) {
-        leds[POWER_LED] = CRGB::OrangeRed;
-        if (temperature < steamSetpoint - 2) {
-            uint8_t breath = beatsin8(30, 50, 255);
-            leds[POWER_LED].nscale8(breath);
+    for (size_t i = 0; i < NUM_LEDS_CUP; i++) {
+        float frac = cupFillLevel - (float)i;
+        if (frac <= 0.0f) {
+            CupLeds[i] = CRGB::Black;
+        } else if (frac >= 1.0f) {
+            // Subtle warm-to-white gradient: bottom slightly warm, top pure white
+            uint8_t t = (i * 255) / (NUM_LEDS_CUP - 1);
+            uint8_t gg = 185 + (70 * t) / 255;
+            uint8_t bb = 80 + (175 * t) / 255;
+            CupLeds[i] = CRGB(255, gg, bb);
+        } else {
+            // Partially lit: scale the warm-white color by frac
+            uint8_t t = (i * 255) / (NUM_LEDS_CUP - 1);
+            uint8_t scale = (uint8_t)(frac * 255.0f);
+            uint8_t gg = (uint8_t)(((unsigned)(185 + (70 * t) / 255) * scale) / 255);
+            uint8_t bb = (uint8_t)(((unsigned)(80 + (175 * t) / 255) * scale) / 255);
+            CupLeds[i] = CRGB(scale, gg, bb);
         }
-    } else if (machineState == kBackflush) {
-        leds[POWER_LED] = CRGB::Teal;
-    } else if (machineState == kSensorError || machineState == kEmergencyStop) {
-        leds[POWER_LED] = CRGB::Red;
-    } else {
-        leds[POWER_LED] = CRGB::Green;
     }
 
-    // Status LED Logic
-    if (machineState == kBackflush) {
-        leds[STATUS_LED] = CRGB::Black;
-    } else if (machineState == kSensorError || machineState == kEmergencyStop) {
-        leds[STATUS_LED] = CRGB::Red;
-    } else if (machineState == kBrew) {
-        double value = (double)currBrewTime / 1000.0 / TARGET_BREW_TIME;
-        if (value > 1.0) value = 1.0;
-        leds[STATUS_LED].setHue((uint8_t)(85 - (90 * value)));
-    } else {
-        bool ready = ((machineState == kPidNormal || machineState == kBrew) && (fabs(temperature - setpoint) < 1.0)) ||
-                     (machineState == kSteam && temperature > steamSetpoint - 2);
-        leds[STATUS_LED] = ready ? CRGB::Black : CRGB::White;
+    // When machine is off, force main LEDs to black immediately
+    // (CupLight animation still runs its traveling-fill-down)
+    if (!pidON) {
+        powerLed = CRGB::Black;
+        statusLed = CRGB::Black;
     }
-
-    setCupLight(CRGB::White);
-
-    // Apply brightness scaling
+    // Apply to main LEDs
+    leds[POWER_LED] = powerLed;
+    leds[STATUS_LED] = statusLed;
     leds[POWER_LED].nscale8(BRIGHTNESS);
     leds[STATUS_LED].nscale8(BRIGHTNESS);
 
