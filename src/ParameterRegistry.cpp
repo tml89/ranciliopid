@@ -1,4 +1,5 @@
 
+#include <Preferences.h>
 #include "ParameterRegistry.h"
 #include "Logger.h"
 
@@ -360,35 +361,59 @@ void ParameterRegistry::initialize(Config& config) {
         );
 
         // Shot counter parameters
-        addNumericConfigParam<int>(
+        // Counters (high-write frequency): custom Parameter with NVS getter/setter
+        // Threshold + start date (rarely changed): standard addNumericConfigParam with globalVar
+
+        addCustomSensorParam(
             "shots_total",
             "Shots Total",
             kInteger,
             sMaintenanceSection,
             404,
-            nullptr,
+            []() -> double { return (double)shotsTotal; },
+            [](double val) {
+                shotsTotal = (unsigned int)val;
+                Preferences prefs;
+                prefs.begin("shotcounters", false);
+                prefs.putUInt("total", shotsTotal);
+                prefs.end();
+            },
             0, 999999,
             "Total number of brews since start date"
         );
 
-        addNumericConfigParam<int>(
+        addCustomSensorParam(
             "shots_since_bf",
             "Shots Since Backflush",
             kInteger,
             sMaintenanceSection,
             405,
-            nullptr,
+            []() -> double { return (double)shotsSinceBF; },
+            [](double val) {
+                shotsSinceBF = (unsigned int)val;
+                Preferences prefs;
+                prefs.begin("shotcounters", false);
+                prefs.putUInt("sinceBF", shotsSinceBF);
+                prefs.end();
+            },
             0, 999999,
             "Brews since last backflush (resets automatically)"
         );
 
-        addNumericConfigParam<int>(
+        addCustomSensorParam(
             "backflush_count",
             "Backflush Count",
             kInteger,
             sMaintenanceSection,
             406,
-            nullptr,
+            []() -> double { return (double)backflushCount; },
+            [](double val) {
+                backflushCount = (unsigned int)val;
+                Preferences prefs;
+                prefs.begin("shotcounters", false);
+                prefs.putUInt("bfCount", backflushCount);
+                prefs.end();
+            },
             0, 999999,
             "Total number of backflushes performed"
         );
@@ -399,8 +424,8 @@ void ParameterRegistry::initialize(Config& config) {
             kInteger,
             sMaintenanceSection,
             407,
-            nullptr,
-            5, 200,
+            &bfThreshold,
+            5, 9999,
             "Shots after which backflush reminder appears"
         );
 
@@ -410,7 +435,7 @@ void ParameterRegistry::initialize(Config& config) {
             kInteger,
             sMaintenanceSection,
             408,
-            nullptr,
+            &startYear,
             0, 2100,
             "Year of first shot (0 = unset)"
         );
@@ -421,7 +446,7 @@ void ParameterRegistry::initialize(Config& config) {
             kInteger,
             sMaintenanceSection,
             409,
-            nullptr,
+            &startMonth,
             0, 12,
             "Month of first shot (0 = unset)"
         );
@@ -432,7 +457,7 @@ void ParameterRegistry::initialize(Config& config) {
             kInteger,
             sMaintenanceSection,
             410,
-            nullptr,
+            &startDay,
             0, 31,
             "Day of first shot (0 = unset)"
         );

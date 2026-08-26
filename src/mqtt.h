@@ -14,13 +14,13 @@
 #include <os.h>
 #include <string>
 
-std::map<const char*, std::string> mqttLastSent;
+std::map<std::string, std::string> mqttLastSent;
 
 inline unsigned long previousMillisMQTT;
 const unsigned long intervalMQTT = 5000;
 const unsigned long intervalMQTTbrew = 500;
 const unsigned long intervalMQTTstandby = 10000;
-unsigned long timeBudget = 10; // milliseconds per loop until all data is sent
+unsigned long timeBudget = 50; // milliseconds per loop until all data is sent
 
 inline WiFiClient net;
 inline PubSubClient mqtt(net);
@@ -278,7 +278,7 @@ inline void mqtt_callback(const char* topic, const byte* data, const unsigned in
 inline int writeSysParamsToMQTT(const bool continueOnError = true) {
     static auto mqttVarsIt = mqttVars.begin();
     static auto mqttSensorsIt = mqttSensors.begin();
-    static bool inSensors = false;
+    static bool inSensors = true;  // Start with sensors (rarely-changing values first)
 
     unsigned long currentMillisMQTT = millis();
     unsigned long interval = (machineState == kBrew) ? intervalMQTTbrew : (machineState == kStandby) ? intervalMQTTstandby : intervalMQTT;
@@ -287,9 +287,9 @@ inline int writeSysParamsToMQTT(const bool continueOnError = true) {
         return 0;
     }
 
-    if (!inSensors && mqttVarsIt == mqttVars.begin()) {
+    if (inSensors && mqttSensorsIt == mqttSensors.begin()) {
         previousMillisMQTT = currentMillisMQTT;
-        mqtt_publish("status", (char*)"online");
+        mqtt_publish("status", (char*)"online", true);
     }
 
     mqttUpdateRunning = true;
@@ -539,11 +539,14 @@ inline DiscoveryObject GenerateSensorDevice(const char* name, const char* displa
     snprintf(topic_buffer, sizeof(topic_buffer), "%s-%s", unique_id, name);
     sensorConfigDoc["unique_id"] = String(topic_buffer);
 
-    if (device_class != "enum") {
+    if (device_class != "enum" && unit_of_measurement != nullptr && strlen(unit_of_measurement) > 0) {
         sensorConfigDoc["unit_of_measurement"] = unit_of_measurement;
     }
 
-    sensorConfigDoc["device_class"] = device_class;
+    if (device_class != nullptr && strlen(device_class) > 0) {
+        sensorConfigDoc["device_class"] = device_class;
+    }
+
     sensorConfigDoc["payload_available"] = "online";
     sensorConfigDoc["payload_not_available"] = "offline";
     snprintf(topic_buffer, sizeof(topic_buffer), "%s/status", mqtt_topic);
@@ -555,6 +558,58 @@ inline DiscoveryObject GenerateSensorDevice(const char* name, const char* displa
             sensorConfigDoc["options"].add(opt);
         }
     }
+
+    JsonObject device = sensorConfigDoc["device"].to<JsonObject>();
+    device["identifiers"] = hostname;
+    device["manufacturer"] = "CleverCoffee";
+    device["name"] = hostname;
+
+    serializeJson(sensorConfigDoc, sensor_device.payload_json, sizeof(sensor_device.payload_json));
+
+    return sensor_device;
+}
+
+/**
+ * @brief Generate a binary sensor device for Home Assistant MQTT discovery
+ *
+ * Analog to GenerateSensorDevice but publishes to the binary_sensor discovery
+ * topic and carries payload_on/payload_off for boolean states.
+ *
+ * @param name The name of the binary sensor (used in MQTT topics)
+ * @param displayName The display name of the binary sensor (shown in Home Assistant)
+ * @param payload_on The payload that represents the ON state
+ * @param payload_off The payload that represents the OFF state
+ * @param device_class Optional device class (e.g. "problem")
+ */
+inline DiscoveryObject GenerateBinarySensorDevice(const char* name, const char* displayName, const char* payload_on = "1", const char* payload_off = "0", const char* device_class = nullptr) {
+    DiscoveryObject sensor_device;
+
+    char mqtt_topic[128];
+    char unique_id[80];
+    char topic_buffer[160];
+
+    snprintf(mqtt_topic, sizeof(mqtt_topic), "%s%s", mqtt_topic_prefix.c_str(), hostname.c_str());
+    snprintf(unique_id, sizeof(unique_id), "clevercoffee-%s", hostname);
+    snprintf(sensor_device.discovery_topic, sizeof(sensor_device.discovery_topic), "%s/binary_sensor/%s/%s/config", mqtt_hassio_discovery_prefix, unique_id, name);
+
+    JsonDocument sensorConfigDoc;
+    sensorConfigDoc["name"] = displayName;
+    snprintf(topic_buffer, sizeof(topic_buffer), "%s/%s", mqtt_topic, name);
+    sensorConfigDoc["state_topic"] = String(topic_buffer);
+    snprintf(topic_buffer, sizeof(topic_buffer), "%s-%s", unique_id, name);
+    sensorConfigDoc["unique_id"] = String(topic_buffer);
+
+    sensorConfigDoc["payload_on"] = payload_on;
+    sensorConfigDoc["payload_off"] = payload_off;
+
+    if (device_class != nullptr) {
+        sensorConfigDoc["device_class"] = device_class;
+    }
+
+    sensorConfigDoc["payload_available"] = "online";
+    sensorConfigDoc["payload_not_available"] = "offline";
+    snprintf(topic_buffer, sizeof(topic_buffer), "%s/status", mqtt_topic);
+    sensorConfigDoc["availability_topic"] = String(topic_buffer);
 
     JsonObject device = sensorConfigDoc["device"].to<JsonObject>();
     device["identifiers"] = hostname;
@@ -688,6 +743,13 @@ inline int sendHASSIODiscoveryMsg() {
         failures += publishDiscovery(GenerateNumberDevice("backflushFlushTime", "Backflush flushing time", BACKFLUSH_FLUSH_TIME_MIN, BACKFLUSH_FLUSH_TIME_MAX, 0.1, "s"));
         failures += publishDiscovery(GenerateSwitchDevice("backflushOn", "Backflush"));
     }
+
+    // Shot counters
+    failures += publishDiscovery(GenerateSensorDevice("shotsTotal", "Shots Total", "", ""));
+    failures += publishDiscovery(GenerateSensorDevice("shotsSinceBF", "Shots Since Backflush", "", ""));
+    failures += publishDiscovery(GenerateSensorDevice("backflushCount", "Backflush Count", "", ""));
+    failures += publishDiscovery(GenerateSensorDevice("bfThreshold", "BF Reminder Threshold", "", ""));
+    failures += publishDiscovery(GenerateBinarySensorDevice("bfDue", "Backflush Due", "1.00", "0.00", "problem"));
 
     if (config.get<bool>("hardware.sensors.scale.enabled")) {
         failures += publishDiscovery(GenerateSensorDevice("currReadingWeight", "Weight", "g", "weight"));

@@ -364,6 +364,12 @@ class Config {
             _configDefs.emplace("hardware.sensors.scale.calibration", ConfigDef::forDouble(SCALE_CALIBRATION_FACTOR, SCALE_CALIBRATION_MIN, SCALE_CALIBRATION_MAX));
             _configDefs.emplace("hardware.sensors.scale.calibration2", ConfigDef::forDouble(SCALE_CALIBRATION_FACTOR, SCALE_CALIBRATION_MIN, SCALE_CALIBRATION_MAX));
             _configDefs.emplace("hardware.sensors.scale.known_weight", ConfigDef::forDouble(SCALE_KNOWN_WEIGHT, SCALE_KNOWN_WEIGHT_MIN, SCALE_KNOWN_WEIGHT_MAX));
+
+            // Shot counter - maintenance parameters (config.json, rarely changed)
+            _configDefs.emplace("bf_reminder_threshold", ConfigDef::forInt(30, 5, 9999));
+            _configDefs.emplace("start_date_year", ConfigDef::forInt(0, 0, 2100));
+            _configDefs.emplace("start_date_month", ConfigDef::forInt(0, 0, 12));
+            _configDefs.emplace("start_date_day", ConfigDef::forInt(0, 0, 31));
         }
 
         /**

@@ -155,10 +155,10 @@ Preferences shotPrefs;
 unsigned int shotsTotal = 0;
 unsigned int shotsSinceBF = 0;
 unsigned int backflushCount = 0;
-uint8_t bfThreshold = 30;
-uint16_t startYear = 0;
-uint8_t startMonth = 0;
-uint8_t startDay = 0;
+int bfThreshold = 30;
+int startYear = 0;
+int startMonth = 0;
+int startDay = 0;
 unsigned long backflushStartTime = 0;
 
 GPIOPin* heaterRelayPin = nullptr;
@@ -951,20 +951,49 @@ void setup() {
         ParameterRegistry::getInstance().syncGlobalVariables();
     }
 
-    // Initialize shot counters from NVS
+    // Initialize shot counters from NVS (high-frequency counters only)
+    // Threshold + start-date are loaded from config.json via syncGlobalVariables() above
     if (!shotPrefs.begin("shotcounters", false)) {
         LOG(WARNING, "Failed to open NVS shotcounters - counters will be lost on reboot");
     } else {
         shotsTotal = shotPrefs.getUInt("total", 0);
         shotsSinceBF = shotPrefs.getUInt("sinceBF", 0);
         backflushCount = shotPrefs.getUInt("bfCount", 0);
-        bfThreshold = shotPrefs.getUChar("bfThresh", 30);
-        startYear = shotPrefs.getUShort("startY", 0);
-        startMonth = shotPrefs.getUChar("startM", 0);
-        startDay = shotPrefs.getUChar("startD", 0);
+
+        // One-time migration: move threshold + start-date from shotPrefs to config.json
+        uint8_t oldThreshold = shotPrefs.getUChar("bfThresh", 255);
+        if (oldThreshold != 255) {
+            LOGF(INFO, "Migrating bfThreshold=%u from shotPrefs to config.json", oldThreshold);
+            config.set<int>("bf_reminder_threshold", (int)oldThreshold);
+            bfThreshold = oldThreshold;
+            shotPrefs.remove("bfThresh");
+        }
+        uint16_t oldYear = shotPrefs.getUShort("startY", 0);
+        if (oldYear > 0) {
+            LOGF(INFO, "Migrating startYear=%u from shotPrefs to config.json", oldYear);
+            config.set<int>("start_date_year", (int)oldYear);
+            startYear = oldYear;
+            shotPrefs.remove("startY");
+        }
+        uint8_t oldMonth = shotPrefs.getUChar("startM", 255);
+        if (oldMonth != 255) {
+            config.set<int>("start_date_month", (int)oldMonth);
+            startMonth = oldMonth;
+            shotPrefs.remove("startM");
+        }
+        uint8_t oldDay = shotPrefs.getUChar("startD", 255);
+        if (oldDay != 255) {
+            config.set<int>("start_date_day", (int)oldDay);
+            startDay = oldDay;
+            shotPrefs.remove("startD");
+        }
+        if (oldThreshold != 255 || oldYear > 0) {
+            (void)config.save();
+        }
+
         shotPrefs.end();
-        LOGF(INFO, "Shot counters loaded: total=%u, sinceBF=%u, bfCount=%u, threshold=%u",
-             shotsTotal, shotsSinceBF, backflushCount, bfThreshold);
+        LOGF(INFO, "Shot counters loaded from NVS: total=%u, sinceBF=%u, bfCount=%u",
+             shotsTotal, shotsSinceBF, backflushCount);
     }
 
     Wire.begin();
@@ -1124,14 +1153,29 @@ void setup() {
             mqttVars["steamKp"] = "pid.steam.kp";
             mqttVars["standbyModeOn"] = "standby.enabled";
 
-            // Values reported to MQTT
-            mqttSensors["temperature"] = [] { return temperature; };
-            mqttSensors["heaterPower"] = [] { return pidOutput / 10; };
-            mqttSensors["standbyModeTimeRemaining"] = [] { return standbyModeRemainingTimeMillis / 1000; };
+            // Shot counter sensors first (rarely change, need to get published)
+            mqttSensors["shotsTotal"] = [] { return (double)shotsTotal; };
+            mqttSensors["shotsSinceBF"] = [] { return (double)shotsSinceBF; };
+            mqttSensors["backflushCount"] = [] { return (double)backflushCount; };
+            mqttSensors["bfThreshold"] = [] { return (double)bfThreshold; };
+            mqttSensors["bfDue"] = [] { return (shotsSinceBF > bfThreshold) ? 1.0 : 0.0; };
+
+            // PID values (rarely change)
             mqttSensors["currentKp"] = [] { return bPID.GetKp(); };
             mqttSensors["currentKi"] = [] { return bPID.GetKi(); };
             mqttSensors["currentKd"] = [] { return bPID.GetKd(); };
+
+            // Frequently changing values last
             mqttSensors["machineState"] = [] { return machineState; };
+            mqttSensors["temperature"] = [] { return temperature; };
+            mqttSensors["heaterPower"] = [] { return pidOutput / 10; };
+            mqttSensors["standbyModeTimeRemaining"] = [] { return standbyModeRemainingTimeMillis / 1000; };
+
+            // Shot counter editable values (config.json-backed, via mqttVars publish loop)
+            mqttVars["bfReminderThreshold"] = "bf_reminder_threshold";
+            mqttVars["shotsStartYear"] = "start_date_year";
+            mqttVars["shotsStartMonth"] = "start_date_month";
+            mqttVars["shotsStartDay"] = "start_date_day";
 
             if (config.get<bool>("hardware.switches.brew.enabled")) {
                 mqttVars["aggbKp"] = "pid.bd.kp";
@@ -1140,9 +1184,6 @@ void setup() {
                 mqttVars["pidUseBD"] = "pid.bd.enabled";
                 mqttVars["brewPidDelay"] = "brew.pid_delay";
                 mqttSensors["currBrewTime"] = [] { return currBrewTime / 1000; };
-                mqttSensors["shotsTotal"] = [] { return (double)shotsTotal; };
-                mqttSensors["shotsSinceBF"] = [] { return (double)shotsSinceBF; };
-                mqttSensors["backflushCount"] = [] { return (double)backflushCount; };
                 mqttVars["targetBrewTime"] = "brew.by_time.target_time";
                 mqttVars["preinfusion"] = "brew.pre_infusion.time";
                 mqttVars["preinfusionPause"] = "brew.pre_infusion.pause";

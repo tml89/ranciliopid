@@ -68,10 +68,10 @@ inline const char* getSectionName(const int sectionId) {
 extern unsigned int shotsTotal;
 extern unsigned int shotsSinceBF;
 extern unsigned int backflushCount;
-extern uint8_t bfThreshold;
-extern uint16_t startYear;
-extern uint8_t startMonth;
-extern uint8_t startDay;
+extern int bfThreshold;
+extern int startYear;
+extern int startMonth;
+extern int startDay;
 
 class ParameterRegistry {
     private:
@@ -275,6 +275,27 @@ class ParameterRegistry {
                 options, optionCount, !String(helpText).isEmpty(), helpText, showCondition, globalVar);
 
             param->setRequiresReboot(requiresReboot);
+            addParam(param);
+        }
+
+        // Convenience method for adding custom sensor parameters (NVS-backed, not config.json)
+        // Uses runtime getter/setter lambdas instead of config paths
+        void addCustomSensorParam(
+            const char* id,
+            const char* displayName,
+            EditableKind type,
+            int section,
+            int position,
+            std::function<double()> getter,
+            std::function<void(double)> setter,
+            double minValue,
+            double maxValue,
+            const char* helpText = "",
+            std::function<bool()> showCondition = [] { return true; }
+        ) {
+            auto param = std::make_shared<Parameter>(
+                id, displayName, type, section, position, getter, setter,
+                minValue, maxValue, !String(helpText).isEmpty(), helpText, showCondition, nullptr);
             addParam(param);
         }
 };
