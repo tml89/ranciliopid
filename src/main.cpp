@@ -1627,7 +1627,7 @@ void handleStandardLED() {
 
 void updateShotCounters() {
     static MachineState lastCounterState = kInit;
-    static unsigned long lastBrewDuration = 0;
+    static double lastBrewDuration = 0;
 
     // Snapshot brew duration while brewing — currBrewTime may be reset
     // by handleMachineState() before this function detects the transition
@@ -1645,7 +1645,7 @@ void updateShotCounters() {
 
         // Brew ended
         if (lastCounterState == kBrew) {
-            unsigned long brewDuration = lastBrewDuration;
+            double brewDuration = lastBrewDuration;
             if (brewDuration > 5000) {  // 5s minimum to filter flushes
                 shotsTotal++;
                 shotsSinceBF++;
