@@ -1627,6 +1627,13 @@ void handleStandardLED() {
 
 void updateShotCounters() {
     static MachineState lastCounterState = kInit;
+    static unsigned long lastBrewDuration = 0;
+
+    // Snapshot brew duration while brewing — currBrewTime may be reset
+    // by handleMachineState() before this function detects the transition
+    if (machineState == kBrew && lastCounterState == kBrew) {
+        lastBrewDuration = currBrewTime;
+    }
 
     // Track backflush start time
     if (machineState == kBackflush && lastCounterState != kBackflush) {
@@ -1638,7 +1645,7 @@ void updateShotCounters() {
 
         // Brew ended
         if (lastCounterState == kBrew) {
-            unsigned long brewDuration = currBrewTime;
+            unsigned long brewDuration = lastBrewDuration;
             if (brewDuration > 5000) {  // 5s minimum to filter flushes
                 shotsTotal++;
                 shotsSinceBF++;
