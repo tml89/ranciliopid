@@ -1674,31 +1674,47 @@ void updateShotCounters() {
     lastCounterState = machineState;
 }
 
+CRGB powerLedBaseColor(MachineState state) {
+    // Single source of truth for the power LED colour of a given machine state.
+    // Hold-window preview, fade-out and normal operation all derive from this.
+    if (state == kSteam) {
+        return CRGB::OrangeRed;
+    }
+    if (state == kBackflush) {
+        return CRGB::Teal;
+    }
+    if (state == kSensorError || state == kEmergencyStop) {
+        return CRGB::Red;
+    }
+    if (shotsSinceBF > bfThreshold) {
+        return CRGB(255, 255, 0); // maintenance due
+    }
+    return CRGB::Green;
+}
+
 void handleWS2812() {
-    // Power LED Logic
-    CRGB powerLed;
-    if (machineState == kSteam) {
-        powerLed = CRGB::OrangeRed;
-        if (temperature < steamSetpoint - 2) {
-            uint8_t breath = beatsin8(30, 50, 255);
-            powerLed.nscale8(breath);
+    const unsigned long now = millis();
+
+    // State the power LED reflects: during the hold window it previews the target state,
+    // otherwise it follows the real machine state.
+    MachineState ledState = machineState;
+    if (ledFeedbackType == 3 && ledFeedbackEnd == 0) {
+        ledState = backflushOn ? kPidNormal : kBackflush;
+    }
+
+    CRGB powerLed = powerLedBaseColor(ledState);
+
+    // Base animations (only without an active gesture overlay)
+    if (ledFeedbackType == 0) {
+        if (ledState == kSteam) {
+            if (temperature < steamSetpoint - 2) {
+                powerLed.nscale8(beatsin8(30, 50, 255));
+            }
         }
-    } else if (machineState == kBackflush) {
-        powerLed = CRGB::Teal;
-    } else if (machineState == kSensorError || machineState == kEmergencyStop) {
-        powerLed = CRGB::Red;
-    } else {
-        // Normal mode — check if maintenance reminder is due
-        if (shotsSinceBF > bfThreshold) {
+        else if (ledState == kPidNormal && shotsSinceBF > bfThreshold) {
             // Subtle pulse between green and yellow
             uint8_t pulse = beatsin8(20, 180, 255);
-            powerLed = CRGB(
-                255,
-                (uint8_t)((unsigned)255 * pulse / 255),
-                (uint8_t)((unsigned)0 * pulse / 255)
-            );
-        } else {
-            powerLed = CRGB::Green;
+            powerLed = CRGB(255, pulse, 0);
         }
     }
 
@@ -1719,33 +1735,53 @@ void handleWS2812() {
     }
 
     // LED feedback overlay for power switch gestures
-    if (ledFeedbackType == 3) {
-        // Backflush toggle: breathe in the target state colour while the window is held,
-        // fade out for 2.5 s after the toggle
-        if (ledFeedbackEnd != 0 && millis() >= ledFeedbackEnd) {
+    if (ledFeedbackType == 2) {
+        // Reboot warning: soft red breathing (40%..100%, 2 s cycle)
+        const unsigned long elapsed = now - ledFeedbackStart;
+        uint8_t breath = (uint8_t)(102 + 153 * (0.5f - 0.5f * cosf(2.0f * PI * (float)elapsed / 2000.0f)));
+        powerLed = CRGB::Red;
+        powerLed.nscale8(breath);
+    }
+    else if (ledFeedbackType == 3) {
+        // Backflush gesture: breathe in the colour of the state the LED represents
+        // (target state while the window is held, new state while fading out)
+        const bool fadingOut = (ledFeedbackEnd != 0);
+        if (fadingOut && now >= ledFeedbackEnd) {
             ledFeedbackType = 0;
             ledFeedbackEnd = 0;
         }
         else {
-            const unsigned long elapsed = millis() - ledFeedbackStart;
+            const unsigned long elapsed = now - ledFeedbackStart;
             uint8_t breath = (uint8_t)(51 + 204 * (0.5f - 0.5f * cosf(2.0f * PI * (float)elapsed / 1200.0f)));
-            powerLed = backflushOn ? CRGB::Green : CRGB::Teal;
-            powerLed.nscale8(breath);
 
-            if (elapsed < 1500) {
+            if (fadingOut) {
+                // settle at full brightness when the fade-out ends
+                unsigned long fadeElapsed = now - (ledFeedbackEnd - 2500);
+                if (fadeElapsed > 2500) {
+                    fadeElapsed = 2500;
+                }
+                breath = (uint8_t)((float)breath + (float)(255 - breath) * (float)fadeElapsed / 2500.0f);
+            }
+            else if (elapsed < 1500) {
                 // Subtle white glow on the status LED when the window opens (max 20%)
                 uint8_t glow = (uint8_t)(51 * (0.5f - 0.5f * cosf(2.0f * PI * (float)elapsed / 1500.0f)));
                 statusLed = CRGB(255, 255, 255);
                 statusLed.nscale8(glow);
             }
+
+            powerLed.nscale8(breath);
         }
     }
-    else if (ledFeedbackType == 2) {
-        // Reboot warning: soft red breathing (40%..100%, 2 s cycle)
-        const unsigned long elapsed = millis() - ledFeedbackStart;
-        uint8_t breath = (uint8_t)(102 + 153 * (0.5f - 0.5f * cosf(2.0f * PI * (float)elapsed / 2000.0f)));
-        powerLed = CRGB::Red;
-        powerLed.nscale8(breath);
+    else if (ledFeedbackType == 4) {
+        // Window closed without toggling: glide back to the current state colour
+        const unsigned long elapsed = now - ledFeedbackStart;
+        if (elapsed >= 300) {
+            ledFeedbackType = 0;
+        } else {
+            CRGB from = powerLedBaseColor(backflushOn ? kPidNormal : kBackflush);
+            CRGB to = powerLedBaseColor(machineState);
+            powerLed = blend(from, to, (uint8_t)(elapsed * 255 / 300));
+        }
     }
 
     // --- CupLight Animation (Traveling Fill) ---
@@ -1756,8 +1792,6 @@ void handleWS2812() {
     static bool firstCupRun = true;
     const float fillSpeed = 4.0f;
     static unsigned long lastAnimTick = 0;
-
-    unsigned long now = millis();
 
     if (firstCupRun) {
         wasPidOn = pidON;
@@ -1828,8 +1862,9 @@ void handleWS2812() {
     }
 
     // When machine is off, force main LEDs to black immediately
-    // (CupLight animation still runs its traveling-fill-down)
-    if (!pidON) {
+    // (CupLight animation still runs its traveling-fill-down).
+    // The reboot warning must stay visible even in standby.
+    if (!pidON && ledFeedbackType != 2) {
         powerLed = CRGB::Black;
         statusLed = CRGB::Black;
     }

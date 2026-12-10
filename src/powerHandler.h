@@ -117,11 +117,13 @@ inline void checkPowerSwitch() {
                     LOGF(INFO, "Power long press: backflush mode %s", backflushOn ? "on" : "off");
                 }
                 else if (ledFeedbackType == 3) {
-                    ledFeedbackType = 0;
+                    ledFeedbackType = 4;
+                    ledFeedbackStart = currentMillis;
                 }
             }
             else if (ledFeedbackType == 3) {
-                ledFeedbackType = 0;
+                ledFeedbackType = 4;
+                ledFeedbackStart = currentMillis;
             }
         }
 
@@ -139,7 +141,8 @@ inline void checkPowerSwitch() {
                 ledFeedbackEnd = 0; // window open: no fade-out while held
             }
             else if (ledFeedbackType == 3 && ledFeedbackEnd == 0) {
-                ledFeedbackType = 0; // window left without toggling
+                ledFeedbackType = 4; // window left without toggling: glide back
+                ledFeedbackStart = currentMillis;
             }
 
             if (!powerFeedbackDone && pressDuration >= 12000) {
