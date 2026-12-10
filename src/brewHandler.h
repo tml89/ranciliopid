@@ -40,6 +40,8 @@ inline double backflushFillTime = BACKFLUSH_FILL_TIME;
 inline double backflushFlushTime = BACKFLUSH_FLUSH_TIME;
 inline bool backflushOn = false;
 inline int currBackflushCycles = 1;
+inline bool backflushCompletedNormally = false;
+inline bool backflushCycleCompleted = false;
 
 bool isPowerSwitchOperationAllowed();
 
@@ -496,6 +498,7 @@ inline void backflush() {
                     currBackflushState = kBackflushFilling;
                 }
                 else {
+                    backflushCompletedNormally = true;
                     currBackflushState = kBackflushFinished;
                 }
             }
@@ -504,6 +507,7 @@ inline void backflush() {
 
         case kBackflushEnding:
             if (millis() - startingTime > backflushFlushTime * 1000) {
+                backflushCompletedNormally = true;
                 currBackflushState = kBackflushFinished;
             }
 
@@ -514,8 +518,10 @@ inline void backflush() {
             pumpRelay->off();
             debugPumpState("Backflush", "off");
             LOGF(INFO, "Backflush finished after %d cycles", currBackflushCycles);
-            // End the backflush mode after the cycle; leaving kBackflush books the shot counters
-            backflushOn = false;
+            // Keep the backflush mode on (multiple cycles are normal); the counters are
+            // booked for a normally completed cycle, the mode is switched off manually
+            backflushCycleCompleted = backflushCompletedNormally;
+            backflushCompletedNormally = false;
             currBackflushCycles = 1;
             brewSwitchWasOff = false;
             currBackflushState = kBackflushIdle;

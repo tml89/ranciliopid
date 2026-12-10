@@ -40,7 +40,7 @@ inline char topic_set[256];
 inline unsigned long lastMQTTConnectionAttempt = millis();
 inline unsigned int MQTTReCnctCount = 0;
 unsigned long previousMqttConnection = millis();
-unsigned long mqttReconnectInterval = 300000; // 5 minutes
+unsigned long mqttReconnectInterval = 60000; // 1 minute
 
 extern std::map<const char*, const char*, cmp_str> mqttVars;
 extern std::map<const char*, std::function<double()>, cmp_str> mqttSensors;
@@ -92,7 +92,7 @@ inline void checkMQTT() {
             mqtt.disconnect(); // graceful disconnect, frees sockets
             delay(20);         // tiny delay to allow LWIP to reclaim resources
 
-            if (mqtt.connect(hostname.c_str(), mqtt_username.c_str(), mqtt_password.c_str(), topic_will, 0, true, "offline")) {
+            if (mqtt.connect(hostname.c_str(), mqtt_username.c_str(), mqtt_password.c_str(), topic_will, 30, true, "offline")) {
                 mqtt.subscribe(topic_set);
                 LOGF(DEBUG, "Subscribed to MQTT Topic: %s", topic_set);
                 MQTTReCnctCount = 0; // reset MQTT reconnect count to zero after a successful connection

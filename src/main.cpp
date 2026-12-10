@@ -1352,6 +1352,15 @@ void loopPid() {
 
     static bool wifiWasConnected = false;
 
+    // Periodic diagnostics (WiFi/MQTT state) — visible via the telnet logger
+    static unsigned long lastDiagLog = 0;
+    if (millis() - lastDiagLog > 30000) {
+        lastDiagLog = millis();
+        LOGF(INFO, "DIAG wifi=%d rssi=%d strength=%d offline=%d mqttEnabled=%d mqttConnected=%d heap=%u",
+             (int)WiFi.status(), (int)WiFi.RSSI(), getSignalStrength(), (int)offlineMode,
+             (int)mqtt_enabled, (int)mqtt.connected(), (unsigned)ESP.getFreeHeap());
+    }
+
     // Only do Wifi stuff, if Wifi is connected
     if (WiFi.status() == WL_CONNECTED && !offlineMode) {
 
@@ -1363,13 +1372,19 @@ void loopPid() {
         if (mqtt_enabled) {
             mqttUpdateRunning = false;
 
-            if (getSignalStrength() > 1) {
-                checkMQTT();
+            // Always allow reconnects — a weak signal must not block MQTT recovery
+            checkMQTT();
 
-                // if screen is ready to refresh wait for next loop
-                if (!displayBufferReady && !temperatureUpdateRunning) {
-                    writeSysParamsToMQTT(true); // Continue on error
-                }
+            // Publish whenever MQTT is connected — a weak signal (strength 1) must not
+            // stop the data flow; writeSysParamsToMQTT checks the connection itself
+            if (!displayBufferReady && !temperatureUpdateRunning) {
+                writeSysParamsToMQTT(true); // Continue on error
+            }
+
+            static unsigned long lastRssiLog = 0;
+            if (millis() - lastRssiLog > 60000) {
+                lastRssiLog = millis();
+                LOGF(INFO, "WiFi RSSI: %d dBm (strength %d)", (int)WiFi.RSSI(), getSignalStrength());
             }
 
             hassioUpdateRunning = false;
@@ -1635,9 +1650,16 @@ void updateShotCounters() {
         lastBrewDuration = currBrewTime;
     }
 
-    // Track backflush start time
-    if (machineState == kBackflush && lastCounterState != kBackflush) {
-        backflushStartTime = millis();
+    // Count a normally completed backflush cycle (the mode may stay on for further cycles)
+    if (backflushCycleCompleted) {
+        backflushCycleCompleted = false;
+        shotsSinceBF = 0;
+        backflushCount++;
+        shotPrefs.begin("shotcounters", false);
+        shotPrefs.putUInt("sinceBF", 0);
+        shotPrefs.putUInt("bfCount", backflushCount);
+        shotPrefs.end();
+        LOGF(INFO, "Backflush counted: sinceBF reset, total BF=%u", backflushCount);
     }
 
     // Detect state transitions
@@ -1657,18 +1679,6 @@ void updateShotCounters() {
             }
         }
 
-        // Backflush ended
-        if (lastCounterState == kBackflush) {
-            if (millis() - backflushStartTime > 30000) {  // 30s minimum
-                shotsSinceBF = 0;
-                backflushCount++;
-                shotPrefs.begin("shotcounters", false);
-                shotPrefs.putUInt("sinceBF", 0);
-                shotPrefs.putUInt("bfCount", backflushCount);
-                shotPrefs.end();
-                LOGF(INFO, "Backflush counted: sinceBF reset, total BF=%u", backflushCount);
-            }
-        }
     }
 
     lastCounterState = machineState;
