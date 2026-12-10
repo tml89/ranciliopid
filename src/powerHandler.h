@@ -8,8 +8,21 @@
 inline bool currStatePowerSwitchPressed = false;
 inline bool lastPowerSwitchPressed = false;
 inline unsigned long systemInitializedTime = 0;
-inline unsigned long firstSwitchPressTime = 0;
-inline bool trackingPressTime = false;
+
+// Timing for the momentary power switch gestures
+inline unsigned long powerPressStartTime = 0;
+inline bool powerFeedbackDone = false;
+inline bool powerRebootDone = false;
+
+// LED feedback overlay (evaluated in handleWS2812() in main.cpp)
+// 0 = none, 1 = backflush toggle breathing, 2 = reboot warning
+inline uint8_t ledFeedbackType = 0;
+inline unsigned long ledFeedbackStart = 0;
+
+inline void triggerLedFeedback(uint8_t type) {
+    ledFeedbackType = type;
+    ledFeedbackStart = millis();
+}
 
 extern bool systemInitialized;
 
@@ -54,16 +67,27 @@ inline void checkPowerSwitch() {
         }
     }
     else if (powerSwitchType == Switch::MOMENTARY) {
-        if (powerSwitchPressed != currStatePowerSwitchPressed) {
-            currStatePowerSwitchPressed = powerSwitchPressed;
+        const bool initializedLongEnough = systemInitialized && (currentMillis - systemInitializedTime > 5000);
 
-            if (currStatePowerSwitchPressed && systemInitialized) {
-                // Only start tracking press time if system has been initialized for at least 5 seconds
-                if (currentMillis - systemInitializedTime > 5000) {
-                    firstSwitchPressTime = currentMillis;
-                    trackingPressTime = true;
-                }
+        // Press edge
+        if (powerSwitchPressed && !currStatePowerSwitchPressed) {
+            currStatePowerSwitchPressed = true;
+            powerPressStartTime = currentMillis;
+            powerFeedbackDone = false;
+            powerRebootDone = false;
+        }
+        // Release edge
+        else if (!powerSwitchPressed && currStatePowerSwitchPressed) {
+            currStatePowerSwitchPressed = false;
+            const unsigned long pressDuration = (unsigned long)currentMillis - powerPressStartTime;
 
+            // Releasing ends an active reboot warning (a reboot itself never returns here)
+            if (ledFeedbackType == 2) {
+                ledFeedbackType = 0;
+            }
+
+            if (pressDuration < 800) {
+                // Short press: standby toggle (previous behaviour)
                 if (machineState == kStandby) {
                     machineState = kPidNormal;
                     resetStandbyTimer(kPidNormal);
@@ -80,46 +104,54 @@ inline void checkPowerSwitch() {
                     standbyModeRemainingTimeDisplayOffMillis = 0;
                 }
             }
-            else if (!currStatePowerSwitchPressed) {
-                // Switch released - stop tracking
-                trackingPressTime = false;
-                firstSwitchPressTime = 0;
+            else if (pressDuration >= 1800 && pressDuration < 6000) {
+                // Long press released: toggle backflush mode
+                if (machineState == kPidNormal || machineState == kBackflush) {
+                    backflushOn = !backflushOn;
+                    triggerLedFeedback(1);
+                    LOGF(INFO, "Power long press: backflush mode %s", backflushOn ? "on" : "off");
+                }
             }
         }
 
-        // Check for long press to trigger reboot (only for momentary switches)
-        // Only reboot when:
-        // 1. System is initialized
-        // 2. At least 5 seconds have passed since initialization
-        // 3. A press that started after initialization is actively tracked
-        // 4. The press has lasted long enough for longPressDetected()
-        if (powerSwitchPressed && systemInitialized && (currentMillis - systemInitializedTime > 5000) && trackingPressTime && (currentMillis - firstSwitchPressTime > 1000) && // Minimum 1 second actual press
-            powerSwitch->longPressDetected()) {
-            LOG(INFO, "Power switch long press detected - initiating system reboot");
+        // While held: reboot warning at 12 s, reboot at 15 s
+        if (powerSwitchPressed && initializedLongEnough) {
+            const unsigned long pressDuration = (unsigned long)currentMillis - powerPressStartTime;
 
-            if (u8g2 != nullptr) {
-                u8g2->setPowerSave(0);
+            if (!powerFeedbackDone && pressDuration >= 12000) {
+                triggerLedFeedback(2);
+                powerFeedbackDone = true;
+                LOG(INFO, "Power switch long press: reboot warning");
             }
 
-            // Display reboot message
-            displayWrappedMessage("REBOOTING\nPlease wait...");
-            delay(1000);
+            if (powerFeedbackDone && !powerRebootDone && pressDuration >= 15000) {
+                powerRebootDone = true;
+                LOG(INFO, "Power switch long press detected - initiating system reboot");
 
-            performSafeShutdown();
-
-            LOG(INFO, "System reboot initiated");
-
-            if (u8g2 != nullptr) {
-                // if user has disabled display since last boot
-                if (!config.get<bool>("hardware.oled.enabled")) {
-                    delay(2000);
-                    u8g2->setPowerSave(1);
+                if (u8g2 != nullptr) {
+                    u8g2->setPowerSave(0);
                 }
+
+                // Display reboot message
+                displayWrappedMessage("REBOOTING\nPlease wait...");
+                delay(1000);
+
+                performSafeShutdown();
+
+                LOG(INFO, "System reboot initiated");
+
+                if (u8g2 != nullptr) {
+                    // if user has disabled display since last boot
+                    if (!config.get<bool>("hardware.oled.enabled")) {
+                        delay(2000);
+                        u8g2->setPowerSave(1);
+                    }
+                }
+
+                delay(500);
+
+                ESP.restart();
             }
-
-            delay(500);
-
-            ESP.restart();
         }
     }
 }

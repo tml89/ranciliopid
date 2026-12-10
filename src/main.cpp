@@ -1718,6 +1718,33 @@ void handleWS2812() {
         statusLed = ready ? CRGB::Black : CRGB::White;
     }
 
+    // LED feedback overlay for power switch gestures
+    if (ledFeedbackType == 1) {
+        // Backflush toggle confirmation: two soft breaths (1.2 s each), 20% -> 100% -> 20%
+        const unsigned long elapsed = millis() - ledFeedbackStart;
+        if (elapsed >= 2500) {
+            ledFeedbackType = 0;
+        }
+        else {
+            uint8_t breath = (uint8_t)(51 + 204 * (0.5f - 0.5f * cosf(2.0f * PI * (float)elapsed / 1200.0f)));
+            powerLed.nscale8(breath);
+
+            if (elapsed < 1500) {
+                // Subtle white glow on the status LED (max 20%)
+                uint8_t glow = (uint8_t)(51 * (0.5f - 0.5f * cosf(2.0f * PI * (float)elapsed / 1500.0f)));
+                statusLed = CRGB(255, 255, 255);
+                statusLed.nscale8(glow);
+            }
+        }
+    }
+    else if (ledFeedbackType == 2) {
+        // Reboot warning: soft red breathing (40%..100%, 2 s cycle)
+        const unsigned long elapsed = millis() - ledFeedbackStart;
+        uint8_t breath = (uint8_t)(102 + 153 * (0.5f - 0.5f * cosf(2.0f * PI * (float)elapsed / 2000.0f)));
+        powerLed = CRGB::Red;
+        powerLed.nscale8(breath);
+    }
+
     // --- CupLight Animation (Traveling Fill) ---
     static float cupFillLevel = 0.0f;
     static bool cupAnimActive = false;

@@ -514,6 +514,8 @@ inline void backflush() {
             pumpRelay->off();
             debugPumpState("Backflush", "off");
             LOGF(INFO, "Backflush finished after %d cycles", currBackflushCycles);
+            // End the backflush mode after the cycle; leaving kBackflush books the shot counters
+            backflushOn = false;
             currBackflushCycles = 1;
             brewSwitchWasOff = false;
             currBackflushState = kBackflushIdle;
