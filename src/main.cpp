@@ -1719,18 +1719,21 @@ void handleWS2812() {
     }
 
     // LED feedback overlay for power switch gestures
-    if (ledFeedbackType == 1) {
-        // Backflush toggle confirmation: two soft breaths (1.2 s each), 20% -> 100% -> 20%
-        const unsigned long elapsed = millis() - ledFeedbackStart;
-        if (elapsed >= 2500) {
+    if (ledFeedbackType == 3) {
+        // Backflush toggle: breathe in the target state colour while the window is held,
+        // fade out for 2.5 s after the toggle
+        if (ledFeedbackEnd != 0 && millis() >= ledFeedbackEnd) {
             ledFeedbackType = 0;
+            ledFeedbackEnd = 0;
         }
         else {
+            const unsigned long elapsed = millis() - ledFeedbackStart;
             uint8_t breath = (uint8_t)(51 + 204 * (0.5f - 0.5f * cosf(2.0f * PI * (float)elapsed / 1200.0f)));
+            powerLed = backflushOn ? CRGB::Green : CRGB::Teal;
             powerLed.nscale8(breath);
 
             if (elapsed < 1500) {
-                // Subtle white glow on the status LED (max 20%)
+                // Subtle white glow on the status LED when the window opens (max 20%)
                 uint8_t glow = (uint8_t)(51 * (0.5f - 0.5f * cosf(2.0f * PI * (float)elapsed / 1500.0f)));
                 statusLed = CRGB(255, 255, 255);
                 statusLed.nscale8(glow);

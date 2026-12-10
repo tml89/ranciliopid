@@ -18,6 +18,7 @@ inline bool powerRebootDone = false;
 // 0 = none, 1 = backflush toggle breathing, 2 = reboot warning
 inline uint8_t ledFeedbackType = 0;
 inline unsigned long ledFeedbackStart = 0;
+inline unsigned long ledFeedbackEnd = 0; // 0 = no automatic end (hold window)
 
 inline void triggerLedFeedback(uint8_t type) {
     ledFeedbackType = type;
@@ -108,15 +109,38 @@ inline void checkPowerSwitch() {
                 // Long press released: toggle backflush mode
                 if (machineState == kPidNormal || machineState == kBackflush) {
                     backflushOn = !backflushOn;
-                    triggerLedFeedback(1);
+                    if (ledFeedbackType != 3) {
+                        ledFeedbackType = 3;
+                        ledFeedbackStart = currentMillis;
+                    }
+                    ledFeedbackEnd = currentMillis + 2500; // fade out the breathing
                     LOGF(INFO, "Power long press: backflush mode %s", backflushOn ? "on" : "off");
                 }
+                else if (ledFeedbackType == 3) {
+                    ledFeedbackType = 0;
+                }
+            }
+            else if (ledFeedbackType == 3) {
+                ledFeedbackType = 0;
             }
         }
 
-        // While held: reboot warning at 12 s, reboot at 15 s
+        // While held: show the toggle window, reboot warning at 12 s, reboot at 15 s
         if (powerSwitchPressed && initializedLongEnough) {
             const unsigned long pressDuration = (unsigned long)currentMillis - powerPressStartTime;
+
+            // Window open: breathe in the target state colour so the user sees
+            // that releasing now toggles the backflush mode
+            if ((machineState == kPidNormal || machineState == kBackflush) && pressDuration >= 1800 && pressDuration < 6000) {
+                if (ledFeedbackType != 3) {
+                    ledFeedbackType = 3;
+                    ledFeedbackStart = currentMillis;
+                }
+                ledFeedbackEnd = 0; // window open: no fade-out while held
+            }
+            else if (ledFeedbackType == 3 && ledFeedbackEnd == 0) {
+                ledFeedbackType = 0; // window left without toggling
+            }
 
             if (!powerFeedbackDone && pressDuration >= 12000) {
                 triggerLedFeedback(2);
